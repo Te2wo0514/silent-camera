@@ -11,7 +11,7 @@
   }
   setAudioSession('ambient');
 
-  const APP_VERSION = 25;
+  const APP_VERSION = 26;
   // ================= 設定 =================
   const DEFAULTS = {
     saveMode: 'batch', saveTarget: 'auto', autoDelete: true, quality: '0.95', location: true, grid: false, level: false, mirror: false,
@@ -98,8 +98,12 @@
       if (this.db) return Promise.resolve(this.db);
       if (this.opening) return this.opening;
       this.opening = new Promise((res, rej) => {
-        const r = indexedDB.open('silentcam', 1);
-        r.onupgradeneeded = () => { r.result.createObjectStore('items', { keyPath: 'id' }); r.result.createObjectStore('blobs'); };
+        const r = indexedDB.open('silentcam', 2);
+        r.onupgradeneeded = (e) => {
+          const db = r.result;
+          if (e.oldVersion < 1) { db.createObjectStore('items', { keyPath: 'id' }); db.createObjectStore('blobs'); }
+          if (e.oldVersion < 2) db.createObjectStore('kv'); // 保存フォルダ（Android）の扱いを覚える
+        };
         r.onsuccess = () => {
           const db = r.result;
           const drop = () => { if (this.db === db) this.db = null; };
@@ -134,6 +138,8 @@
     put(meta) { return this.run(['items'], 'readwrite', (tx) => { tx.objectStore('items').put(meta); }); },
     del(id) { return this.run(['items', 'blobs'], 'readwrite', (tx) => { tx.objectStore('items').delete(id); tx.objectStore('blobs').delete(id); }); },
     all() { return this.run(['items'], 'readonly', (tx, set) => { const r = tx.objectStore('items').getAll(); r.onsuccess = () => set(r.result); }); },
+    kvGet(k) { return this.run(['kv'], 'readonly', (tx, set) => { const r = tx.objectStore('kv').get(k); r.onsuccess = () => set(r.result); }); },
+    kvSet(k, v) { return this.run(['kv'], 'readwrite', (tx) => { if (v === undefined) tx.objectStore('kv').delete(k); else tx.objectStore('kv').put(v, k); }); },
     blob(id) { return this.run(['blobs'], 'readonly', (tx, set) => { const r = tx.objectStore('blobs').get(id); r.onsuccess = () => set(r.result); }); },
   };
 
@@ -813,29 +819,72 @@
   const canShareFiles = () => {
     try { return !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'a.jpg', { type: 'image/jpeg' })] })); } catch { return false; }
   };
-  // 保存方法：auto は iPhone=共有シート、Android/PC=ダウンロード
+  // Android の Chrome：選んだフォルダ（DCIM/Camera など）に直接書き込む → ギャラリーにそのまま出る
+  const CAN_PICK_DIR = IS_ANDROID && typeof window.showDirectoryPicker === 'function';
+  let saveDir = null; // FileSystemDirectoryHandle
+  // 保存方法：auto は iPhone=共有シート、Android=選んだフォルダ（未設定ならダウンロード）、PC=ダウンロード
   function saveVia() {
     const t = S.saveTarget || 'auto';
     if (t === 'share' && canShareFiles()) return 'share';
     if (t === 'download') return 'download';
-    return !IS_ANDROID && canShareFiles() ? 'share' : 'download';
+    if (IS_ANDROID) return saveDir ? 'folder' : 'download';
+    return canShareFiles() ? 'share' : 'download';
   }
   function updateSaveLabels() {
-    const label = saveVia() === 'share' ? '写真に保存' : '端末に保存';
+    const v = saveVia();
+    const label = v === 'share' ? '写真に保存' : v === 'folder' ? 'ギャラリーに保存' : '端末に保存';
     $('#toastSave').textContent = label; $('#vSave').dataset.label = label; $('#vSave').textContent = label;
     $('#gSave').dataset.label = label;
+    $('#saveDirRow').hidden = !CAN_PICK_DIR;
+    $('#saveDirHint').hidden = !CAN_PICK_DIR;
+    $('#saveDirName').textContent = saveDir ? saveDir.name : '未設定（Downloadに保存）';
+    $('#saveDirClear').hidden = !saveDir;
+  }
+  async function loadSaveDir() {
+    if (!CAN_PICK_DIR) return;
+    try { saveDir = (await DB.kvGet('saveDir')) || null; } catch { saveDir = null; }
+    updateSaveLabels();
+  }
+  async function pickSaveDir() {
+    try {
+      const d = await window.showDirectoryPicker({ id: 'silentcam-save', mode: 'readwrite', startIn: 'pictures' });
+      saveDir = d; await DB.kvSet('saveDir', d);
+      updateSaveLabels();
+      showToast(null, `保存先：${d.name}`);
+    } catch (e) { if (e && e.name !== 'AbortError') showError(e); }
+  }
+  // 書き込みの許可を確かめる（requestPermission はボタンを押した直後にだけ出せる）
+  async function ensureDirPermission(d) {
+    const o = { mode: 'readwrite' };
+    if ((await d.queryPermission(o)) === 'granted') return true;
+    try { return (await d.requestPermission(o)) === 'granted'; } catch { return false; }
+  }
+  async function writeToDir(d, files) {
+    for (const f of files) {
+      const fh = await d.getFileHandle(f.name, { create: true });
+      const w = await fh.createWritable();
+      try { await w.write(f); await w.close(); } catch (e) { try { await w.abort(); } catch {} throw e; }
+    }
   }
 
   async function shareItems(list) {
+    let via = saveVia();
+    // フォルダ保存：許可の確認は、ボタンを押した直後（ファイルを読む前）に行う
+    if (via === 'folder' && !(await ensureDirPermission(saveDir))) {
+      const e = new Error('保存フォルダへの書き込みが許可されていません。保存ボタンをもう一度押して「許可」を選ぶか、設定で保存フォルダを選び直してください。');
+      e.name = 'NotAllowedError'; throw e;
+    }
     const files = [];
     for (const it of list) {
       const b = await DB.blob(it.id);
       if (b) files.push(new File([b], it.name, { type: it.mime, lastModified: it.created }));
     }
     if (!files.length) return false;
-    const via = saveVia();
     if (via === 'share') {
       await navigator.share({ files });
+    } else if (via === 'folder') {
+      await writeToDir(saveDir, files);
+      if (!S.autoDelete) showToast(null, files.length > 1 ? `${files.length}件をギャラリーに保存しました` : 'ギャラリーに保存しました');
     } else {
       // Android・PC：直接ダウンロード（Androidは「Download」フォルダ → ギャラリー/Googleフォトに表示）
       for (let i = 0; i < files.length; i++) {
@@ -847,8 +896,8 @@
       showToast(null, files.length > 1 ? `${files.length}件を端末に保存しました` : '端末に保存しました');
     }
     for (const it of list) { it.saved = true; await DB.put(it); }
-    // 3: 共有メニューで保存が完了したら、アプリ内からは自動で消す（設定でオフ可）
-    if (S.autoDelete && via === 'share') {
+    // 3: 共有メニュー・フォルダへの保存が完了したら、アプリ内からは自動で消す（設定でオフ可）
+    if (S.autoDelete && (via === 'share' || via === 'folder')) {
       await deleteItems(list);
       showToast(null, list.length > 1 ? `${list.length}件を保存し、アプリ内から削除しました` : '保存し、アプリ内から削除しました');
     }
@@ -860,6 +909,7 @@
   async function offerSave(list, tryAuto) {
     if (tryAuto) {
       try { await shareItems(list); if (saveVia() === 'share') hideToast(); return; } catch (e) { if (e && e.name === 'AbortError') { hideToast(); return; } }
+      // フォルダ保存で許可が切れていた等 → 下の「保存」ボタンから（ボタンを押せば許可を出せる）
     }
     showToast(list, list.length > 1 ? `${list.length}件 撮影しました` : list[0].type === 'video' ? '録画しました' : '撮影しました');
   }
@@ -1070,6 +1120,8 @@
       const el = $('#' + id); el.value = S[key];
       el.onchange = () => { S[key] = el.value; saveSettings(); if (key === 'saveTarget') updateSaveLabels(); if ((key === 'videoRes' || key === 'videoFps') && S.mode === 'video') restartSoon(); };
     }
+    $('#saveDirPick').onclick = pickSaveDir;
+    $('#saveDirClear').onclick = async () => { saveDir = null; try { await DB.kvSet('saveDir', undefined); } catch {} updateSaveLabels(); };
     const chk = { setAutoDelete: 'autoDelete', setLocation: 'location', setGrid: 'grid', setLevel: 'level', setMirror: 'mirror', setAudio: 'audio' };
     for (const [id, key] of Object.entries(chk)) {
       const el = $('#' + id); el.checked = !!S[key];
@@ -1248,7 +1300,7 @@
   }
 
   (async () => {
-    bindSettings(); updateTopbar(); updateSaveLabels(); updateRotation();
+    bindSettings(); updateTopbar(); updateSaveLabels(); loadSaveDir(); updateRotation();
     if (IN_APP) $('#startMsg').textContent = cameraErrorText(null);
     try { items = (await DB.all()).sort((a, b) => b.id - a.id); updateGalleryButton(); } catch (e) { console.warn(e); }
     try {

@@ -105,12 +105,15 @@
       </label>
       <label class="row">保存先
         <select id="setSaveTarget">
-          <option value="auto">自動（iPhone：写真アプリ／Android：端末）</option>
+          <option value="auto">自動（iPhone：写真アプリ／Android：保存フォルダ）</option>
           <option value="share">共有メニュー経由</option>
           <option value="download">端末に直接ダウンロード</option>
         </select>
       </label>
-      <p class="hint">Androidでは「Download」フォルダに保存され、ギャラリーやGoogleフォトの「デバイス内の写真」に表示されます。</p>
+      <div class="row" id="saveDirRow" hidden>保存フォルダ
+        <span class="dirPick"><span id="saveDirName"></span><button id="saveDirPick" class="link">選ぶ</button><button id="saveDirClear" class="link" hidden>解除</button></span>
+      </div>
+      <p class="hint" id="saveDirHint" hidden>「選ぶ」→ <b>DCIM</b> → <b>Camera</b> を選んで「このフォルダを使用」→「許可」にすると、ギャラリーのカメラの写真と同じところに直接保存されます。未設定のときは「Download」フォルダに保存されます（ギャラリーの「Download」アルバム）。</p>
       <label class="row">画質・形式
         <select id="setQuality">
           <option value="1">JPEG 最高 (100%)</option>
@@ -120,7 +123,7 @@
         </select>
       </label>
       <label class="row">保存後にアプリ内から削除<input type="checkbox" id="setAutoDelete"></label>
-      <p class="hint">写真アプリへの保存（共有メニューでの保存・送信）が完了した写真・ビデオを、アプリ内のギャラリーから自動で消します。Androidの「端末に直接ダウンロード」では、保存の成否を確認できないため消しません。</p>
+      <p class="hint">写真アプリへの保存（共有メニューでの保存・送信、Androidの保存フォルダへの保存）が完了した写真・ビデオを、アプリ内のギャラリーから自動で消します。「Download」フォルダへのダウンロードでは、保存の成否を確認できないため消しません。</p>
       <label class="row">位置情報を付ける<input type="checkbox" id="setLocation"></label>
 
       <h3>撮影</h3>
