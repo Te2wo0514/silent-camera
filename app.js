@@ -867,7 +867,14 @@
     }
   }
 
+  // 保存中にもう一度押されても、同じ保存を重ねない（動画の書き込みは数秒かかる）
+  let savingNow = false;
   async function shareItems(list) {
+    if (savingNow) { showToast(null, '保存中…'); const e = new Error('saving'); e.name = 'AbortError'; throw e; }
+    savingNow = true;
+    try { return await shareItemsInner(list); } finally { savingNow = false; }
+  }
+  async function shareItemsInner(list) {
     let via = saveVia();
     // フォルダ保存：許可の確認は、ボタンを押した直後（ファイルを読む前）に行う
     let dirNote = '';
