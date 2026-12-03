@@ -11,7 +11,7 @@
   }
   setAudioSession('ambient');
 
-  const APP_VERSION = 26;
+  const APP_VERSION = 27;
   // ================= 設定 =================
   const DEFAULTS = {
     saveMode: 'batch', saveTarget: 'auto', autoDelete: true, quality: '0.95', location: true, grid: false, level: false, mirror: false,
@@ -851,7 +851,7 @@
       saveDir = d; await DB.kvSet('saveDir', d);
       updateSaveLabels();
       showToast(null, `保存先：${d.name}`);
-    } catch (e) { if (e && e.name !== 'AbortError') showError(e); }
+    } catch (e) { if (e && e.name !== 'AbortError') { console.error(e); showToast(null, `フォルダを選べませんでした（${e.name}: ${e.message}）`); } }
   }
   // 書き込みの許可を確かめる（requestPermission はボタンを押した直後にだけ出せる）
   async function ensureDirPermission(d) {
@@ -867,12 +867,21 @@
     }
   }
 
+  // 保存中にもう一度押されても、同じ保存を重ねない（動画の書き込みは数秒かかる）
+  let savingNow = false;
   async function shareItems(list) {
+    if (savingNow) { showToast(null, '保存中…'); const e = new Error('saving'); e.name = 'AbortError'; throw e; }
+    savingNow = true;
+    try { return await shareItemsInner(list); } finally { savingNow = false; }
+  }
+  async function shareItemsInner(list) {
     let via = saveVia();
     // フォルダ保存：許可の確認は、ボタンを押した直後（ファイルを読む前）に行う
-    if (via === 'folder' && !(await ensureDirPermission(saveDir))) {
-      const e = new Error('保存フォルダへの書き込みが許可されていません。保存ボタンをもう一度押して「許可」を選ぶか、設定で保存フォルダを選び直してください。');
-      e.name = 'NotAllowedError'; throw e;
+    let dirNote = '';
+    if (via === 'folder') {
+      let ok = false;
+      try { ok = await ensureDirPermission(saveDir); } catch (e) { dirNote = `（${e.name}: ${e.message}）`; }
+      if (!ok) { via = 'download'; dirNote = `保存フォルダへの書き込みが許可されなかったため、「Download」に保存しました。保存ボタンをもう一度押して「許可」を選ぶか、設定で保存フォルダを選び直してください。${dirNote}`; }
     }
     const files = [];
     for (const it of list) {
@@ -882,8 +891,11 @@
     if (!files.length) return false;
     if (via === 'share') {
       await navigator.share({ files });
-    } else if (via === 'folder') {
-      await writeToDir(saveDir, files);
+    } else if (via === 'folder' && await (async () => {
+      showToast(null, '保存中…');
+      try { await writeToDir(saveDir, files); return true; }
+      catch (e) { console.error(e); dirNote = `保存フォルダに書き込めなかったため、「Download」に保存しました。（${e.name}: ${e.message}）`; via = 'download'; return false; }
+    })()) {
       if (!S.autoDelete) showToast(null, files.length > 1 ? `${files.length}件をギャラリーに保存しました` : 'ギャラリーに保存しました');
     } else {
       // Android・PC：直接ダウンロード（Androidは「Download」フォルダ → ギャラリー/Googleフォトに表示）
@@ -893,7 +905,7 @@
         document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
         if (i < files.length - 1) await sleep(350); // 連続ダウンロードがブロックされないよう間隔を空ける
       }
-      showToast(null, files.length > 1 ? `${files.length}件を端末に保存しました` : '端末に保存しました');
+      showToast(null, dirNote || (files.length > 1 ? `${files.length}件を端末に保存しました` : '端末に保存しました'));
     }
     for (const it of list) { it.saved = true; await DB.put(it); }
     // 3: 共有メニュー・フォルダへの保存が完了したら、アプリ内からは自動で消す（設定でオフ可）
