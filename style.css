@@ -92,7 +92,7 @@ svg { width: 22px; height: 22px; fill: currentColor; stroke: currentColor; strok
 #shutter.busy span { opacity: .6; }
 
 /* トースト */
-#toast { position: fixed; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom) + 160px); z-index: 30;
+#toast { position: fixed; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom) + 160px); z-index: 48; /* ギャラリー・ビューア（40）の上に出す */
   display: flex; align-items: center; gap: 10px; background: rgba(28,28,30,.95); border-radius: 14px; padding: 8px 10px;
   box-shadow: 0 8px 30px rgba(0,0,0,.5); }
 #toast img { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; }
